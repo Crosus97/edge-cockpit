@@ -216,6 +216,8 @@ export default {
     },
     phones: {
       code: "Kopplungscode",
+      caTitle: "Damit Tablets wach bleiben:",
+      caNote: "öffne dies einmal auf jedem Tablet und vertraue dem Zertifikat (iPad: Einstellungen > Allgemein > VPN und Geräteverwaltung zum Installieren, dann Allgemein > Info > Zertifikatsvertrauenseinstellungen). Danach den Code scannen.",
       enable: "Geräte in diesem Netz",
       enableNote: "Aus trennt die Verbindung und schließt ihren Port",
       help: "Scannen Sie den QR-Code mit einem Handy oder Tablet, um es zu koppeln (QR antippen zum Vergrößern). Öffnen Sie auf einem anderen Computer die Adresse und geben Sie den Code ein. Auf einem Handy öffnet <b>Zum Home-Bildschirm</b> sie im Vollbild. Der Code wechselt alle 2 Minuten. Nur gekoppelte Geräte können Tasten drücken.",

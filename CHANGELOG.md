@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **HTTPS for phones and tablets, so their screen stays on.** The console makes its own certificate authority the first time and serves devices over https on the same port. Settings > Devices shows the address to install it from, once per device; then the page can hold a screen wake lock.
 - **Tablet mode and plate groups.** A device can show Tablet: the page keys in a bar along the top and the page's plates as windows sized to fill the screen, split into windows a rail steps through when a page is too wide. A device can also show two or three plates side by side (tap plates to add or take them out). **Phones and tablets only** (Settings > Screen) keeps the PC's window hidden, also when the game starts; the tray icon opens it.
 - **Telemetry on 5.0 LIVE.** The game now wants its passphrase with every call and answers anything else with UNAUTHENTICATED, so the console stayed on Game.log and your keys. It now sends it, found by itself: the `SC_TELEMETRY_PASSPHRASE` environment variable, `server.game.telemetry.passphrase` in the channel's `user.cfg`, or the one the game saved in your profile (`USER\Client\<n>\Profiles\default\attributes.xml`, read only). Nothing to type. 4.10 takes calls without it, as before.
 

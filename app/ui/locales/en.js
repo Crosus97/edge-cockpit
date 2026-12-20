@@ -215,6 +215,8 @@ export default {
     },
     phones: {
       code: "Pairing code",
+      caTitle: "Keep tablets awake:",
+      caNote: "open this once on each tablet and trust the certificate (iPad: Settings > General > VPN & Device Management to install it, then General > About > Certificate Trust Settings). Then scan the code.",
       enable: "Devices on this network",
       enableNote: "Off stops the link and closes its port",
       help: "Scan the QR with a phone or tablet to pair it (tap the QR to enlarge it). On another computer, open the address and enter the code. On a phone, <b>Add to Home Screen</b> opens it full screen. The code changes every 2 minutes. Only paired devices can press keys.",

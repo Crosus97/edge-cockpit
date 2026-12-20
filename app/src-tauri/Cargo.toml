@@ -34,6 +34,12 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 sha2 = "0.11"
 getrandom = "0.4"
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+# HTTPS for phones and tablets (a browser keeps the screen on only for a secure page): a local CA
+# made on first use, and a certificate from it for the PC's address.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+time = "0.3"
 mdns-sd = { version = "0.22", default-features = false }
 # The game link: Star Citizen's local telemetry service (gRPC over HTTP/2, on 127.0.0.1).
 h2 = "0.4"

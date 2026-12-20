@@ -216,6 +216,8 @@ export default {
     },
     phones: {
       code: "Code d'appairage",
+      caTitle: "Pour garder les tablettes allumées :",
+      caNote: "ouvrez ceci une fois sur chaque tablette et faites confiance au certificat (iPad : Réglages > Général > VPN et gestion de l'appareil pour l'installer, puis Général > Informations > Réglages des certificats). Puis scannez le code.",
       enable: "Appareils sur ce réseau",
       enableNote: "Désactivé coupe le lien et ferme son port",
       help: "Scannez le QR avec un téléphone ou une tablette pour l'appairer (touchez le QR pour l'agrandir). Sur un autre ordinateur, ouvrez l'adresse et saisissez le code. Sur un téléphone, <b>Sur l'écran d'accueil</b> l'ouvre en plein écran. Le code change toutes les 2 minutes. Seuls les appareils appairés peuvent appuyer sur les touches.",

@@ -2530,6 +2530,8 @@ async function paintPhones() {
   if (v.qr) qr.innerHTML = v.qr; else qr.textContent = v.enabled ? tr('phones.noNetwork') : tr('phones.off');
   $('ph-code').textContent = v.code ? `${v.code.slice(0, 3)} ${v.code.slice(3)}` : '––– –––';
   $('ph-addr').textContent = v.url || '';
+  $('ph-ca').hidden = !v.ca_url;
+  $('ph-ca-url').textContent = v.ca_url || '';
   const esc = controls.esc;
   const seg = (cls, list, val, na) => `<span class="seg ${cls}${na ? ' na' : ''}">${list.map(([k, l]) => `<button data-v="${k}" class="${(cls === 'which' ? phone.platesOf(val).includes(k) : k === val) ? 'cur' : ''}">${l}</button>`).join('')}</span>`;
   const ago = s => { const m = Math.round((Date.now() / 1000 - s) / 60); return m < 2 ? tr('phones.justNow') : m < 120 ? tr('phones.minsAgo', { n: m }) : m < 2880 ? tr('phones.hoursAgo', { n: Math.round(m / 60) }) : trn('phones.daysAgo', Math.round(m / 1440)); };

@@ -13,6 +13,7 @@ mod phone;
 mod tailor;
 mod scan;
 mod telemetry;
+mod tls;
 mod world;
 #[cfg(windows)]
 mod win;

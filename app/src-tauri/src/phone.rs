@@ -83,6 +83,8 @@ pub struct View {
     list: Vec<PhoneView>,
     /// Plates moved off this screen to a phone that is online.
     moved: Vec<String>,
+    /// Where a device downloads the console's certificate authority (plain http), once HTTPS is up.
+    ca_url: Option<String>,
 }
 
 struct Conn {
@@ -106,6 +108,8 @@ struct Inner {
     /// Console state every screen shares: switch states, the page, local positions.
     shared: serde_json::Map<String, Value>,
     file: Option<PathBuf>,
+    /// HTTPS, made when the server starts (see tls.rs). None in tests, or if it couldn't be made.
+    tls: Option<std::sync::Arc<crate::tls::Tls>>,
 }
 
 #[derive(Default)]
@@ -239,10 +243,13 @@ impl Phones {
 
     pub fn view(&self) -> View {
         let mut g = self.0.lock().unwrap();
-        let url = (g.enabled && g.running).then(lan_ip).flatten().map(|ip| match ip {
-            IpAddr::V6(v) => format!("http://[{v}]:{PORT}/"),
-            IpAddr::V4(v) => format!("http://{v}:{PORT}/"),
+        let at = (g.enabled && g.running).then(lan_ip).flatten().map(|ip| match ip {
+            IpAddr::V6(v) => format!("[{v}]:{PORT}"),
+            IpAddr::V4(v) => format!("{v}:{PORT}"),
         });
+        let scheme = if g.tls.is_some() { "https" } else { "http" };
+        let url = at.as_ref().map(|a| format!("{scheme}://{a}/"));
+        let ca_url = at.as_ref().filter(|_| g.tls.is_some()).map(|a| format!("http://{a}{CA_PATH}"));
         if g.enabled && g.code_at.is_none_or(|t| t.elapsed() >= CODE_TTL) {
             Self::fresh_code(&mut g);
         }
@@ -263,6 +270,7 @@ impl Phones {
             ttl: g.code_at.map(|t| CODE_TTL.saturating_sub(t.elapsed()).as_secs()).unwrap_or(0),
             list,
             moved,
+            ca_url,
         }
     }
 
@@ -393,6 +401,44 @@ pub trait Host: Send + Sync + 'static {
 /// Starts the listener once; it stays up while the app runs and refuses everyone while off.
 /// The console's name on the home network, announced over mDNS while devices are on.
 pub const LOCAL_NAME: &str = "edge-cockpit.local";
+/// The certificate authority a device installs to open the console over https.
+pub const CA_PATH: &str = "/edge-cockpit-ca.crt";
+
+/// A stream the server reads and writes: a plain socket or one under TLS.
+pub trait Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Io for T {}
+type Stream = Box<dyn Io>;
+
+/// A stream that first gives back bytes already read from it (the request head), so the
+/// WebSocket handshake can read the request as if nothing had.
+struct Replay {
+    head: Vec<u8>,
+    at: usize,
+    inner: Stream,
+}
+impl tokio::io::AsyncRead for Replay {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        if self.at < self.head.len() {
+            let n = buf.remaining().min(self.head.len() - self.at);
+            let at = self.at;
+            buf.put_slice(&self.head[at..at + n]);
+            self.at += n;
+            return std::task::Poll::Ready(Ok(()));
+        }
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+impl tokio::io::AsyncWrite for Replay {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, b: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, b)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
 
 /// Announces LOCAL_NAME (and an HTTP service) at the LAN address while devices are on, and
 /// follows the address when it changes. Off, nothing is announced.
@@ -433,6 +479,10 @@ pub fn start<H: Host>(host: std::sync::Arc<H>) {
         g.running = true;
     }
     announce(host.clone());
+    // HTTPS next to the phone list; the same port takes both (a TLS hello starts with 0x16).
+    let dir = host.phones().0.lock().unwrap().file.as_ref().and_then(|f| f.parent().map(|d| d.to_path_buf()));
+    let tls = dir.and_then(|d| crate::tls::Tls::load(&d)).map(std::sync::Arc::new);
+    host.phones().0.lock().unwrap().tls = tls.clone();
     tauri::async_runtime::spawn(async move {
         let listener = match tokio::net::TcpListener::bind(("0.0.0.0", PORT)).await {
             Ok(l) => l,
@@ -449,8 +499,23 @@ pub fn start<H: Host>(host: std::sync::Arc<H>) {
             }
             let _ = stream.set_nodelay(true);
             let h = host.clone();
+            let tls = tls.clone();
             tauri::async_runtime::spawn(async move {
-                let _ = tokio::time::timeout(Duration::from_secs(60 * 60 * 24), serve(h, stream, peer)).await;
+                let mut first = [0u8; 1];
+                let hello = matches!(tokio::time::timeout(Duration::from_secs(10), stream.peek(&mut first)).await, Ok(Ok(1))) && first[0] == 0x16;
+                let io: Stream = match (hello, tls) {
+                    (true, Some(t)) => {
+                        let ips: Vec<IpAddr> = lan_ip().into_iter().collect();
+                        let Some(acc) = t.acceptor(&ips) else { return };
+                        match tokio::time::timeout(Duration::from_secs(10), acc.accept(stream)).await {
+                            Ok(Ok(s)) => Box::new(s),
+                            _ => return,
+                        }
+                    }
+                    (true, None) => return,
+                    (false, _) => Box::new(stream),
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(60 * 60 * 24), serve(h, io, hello, peer)).await;
             });
         }
     });
@@ -486,21 +551,24 @@ fn parse_head(head: &str) -> Option<Request> {
     Some(Request { path, host, origin, upgrade, ua })
 }
 
-async fn serve<H: Host>(host: std::sync::Arc<H>, stream: tokio::net::TcpStream, _peer: SocketAddr) -> std::io::Result<()> {
-    // Read the request head without taking it, so a WebSocket handshake can still read it.
-    let mut buf = vec![0u8; 8192];
+async fn serve<H: Host>(host: std::sync::Arc<H>, stream: Stream, secure: bool, _peer: SocketAddr) -> std::io::Result<()> {
+    use tokio::io::AsyncReadExt;
+    // Read the request head; the WebSocket handshake gets it back through Replay.
+    let mut stream = stream;
+    let mut buf = Vec::with_capacity(1024);
     let head = loop {
-        let n = tokio::time::timeout(Duration::from_secs(10), stream.peek(&mut buf)).await.map_err(|_| std::io::ErrorKind::TimedOut)??;
+        let mut chunk = [0u8; 2048];
+        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut chunk)).await.map_err(|_| std::io::ErrorKind::TimedOut)??;
         if n == 0 {
             return Ok(());
         }
-        if let Some(end) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") {
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break String::from_utf8_lossy(&buf[..end]).into_owned();
         }
-        if n == buf.len() {
+        if buf.len() > 8192 {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
     };
     let Some(req) = parse_head(&head) else { return reply(stream, 405, "text/plain", b"GET only".to_vec(), "").await };
     if !host_ok(&req.host) {
@@ -509,30 +577,32 @@ async fn serve<H: Host>(host: std::sync::Arc<H>, stream: tokio::net::TcpStream, 
     let route = req.path.split(['?', '#']).next().unwrap_or("/").to_string();
     if route == "/link" && req.upgrade {
         // Only the console's own page may open the link.
-        let me = format!("http://{}", req.host);
+        let me = format!("{}://{}", if secure { "https" } else { "http" }, req.host);
         if req.origin.as_deref() != Some(me.as_str()) {
             return reply(stream, 403, "text/plain", b"Wrong origin".to_vec(), "").await;
         }
-        let ws = match tokio_tungstenite::accept_async(stream).await {
+        let replay: Stream = Box::new(Replay { head: buf, at: 0, inner: stream });
+        let ws = match tokio_tungstenite::accept_async(replay).await {
             Ok(ws) => ws,
             Err(_) => return Ok(()),
         };
         link(host, ws, req.ua).await;
         return Ok(());
     }
-    // Read and drop the request we peeked.
-    let mut stream = stream;
-    {
-        use tokio::io::AsyncReadExt;
-        let mut sink = vec![0u8; head.len() + 4];
-        let _ = stream.read_exact(&mut sink).await;
+    // The certificate authority, for a device to install (over http too: it can't trust https yet).
+    if route == CA_PATH {
+        let ca = host.phones().0.lock().unwrap().tls.as_ref().map(|t| t.ca_der().to_vec());
+        return match ca {
+            Some(der) => reply(stream, 200, "application/x-x509-ca-cert", der, "").await,
+            None => reply(stream, 404, "text/plain", b"Not found".to_vec(), "").await,
+        };
     }
     let file = if route == "/" { "/index.html".to_string() } else { route };
     if file.contains("..") {
         return reply(stream, 404, "text/plain", b"Not found".to_vec(), "").await;
     }
     let csp = format!(
-        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' ws://{h} http://{n}:{p} https://api.fleetyards.net https://fleetyards.net https://storage.fltyrd.net https://api.star-citizen.wiki; img-src 'self' data: https://api.fleetyards.net https://fleetyards.net https://storage.fltyrd.net; media-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' ws://{h} wss://{h} http://{n}:{p} https://{n}:{p} https://api.fleetyards.net https://fleetyards.net https://storage.fltyrd.net https://api.star-citizen.wiki; img-src 'self' data: https://api.fleetyards.net https://fleetyards.net https://storage.fltyrd.net; media-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         h = req.host,
         n = LOCAL_NAME,
         p = PORT
@@ -544,7 +614,7 @@ async fn serve<H: Host>(host: std::sync::Arc<H>, stream: tokio::net::TcpStream, 
     Ok(())
 }
 
-async fn reply(mut stream: tokio::net::TcpStream, code: u16, mime: &str, body: Vec<u8>, csp: &str) -> std::io::Result<()> {
+async fn reply(mut stream: Stream, code: u16, mime: &str, body: Vec<u8>, csp: &str) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
     let reason = match code {
         200 => "OK",
@@ -566,7 +636,7 @@ async fn reply(mut stream: tokio::net::TcpStream, code: u16, mime: &str, body: V
     stream.shutdown().await
 }
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+type Ws = tokio_tungstenite::WebSocketStream<Stream>;
 
 async fn link<H: Host>(host: std::sync::Arc<H>, ws: Ws, ua: String) {
     use futures_util::{SinkExt, StreamExt};

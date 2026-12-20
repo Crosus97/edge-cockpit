@@ -1689,3 +1689,5 @@ body.ph-tab .ph-top { top: max(env(safe-area-inset-top), 6px); bottom: auto; lef
 body.ph-tab :is(.ph-ship, .ph-pin, #ph-link-t) { display: none; }
 body.ph-tab .ph-link { padding: 0; width: 26px; justify-content: center; }
 body.ph-tab .ph-rail { height: 58px; }
+.ca-note { margin: 6px 0 0; font-size: 12px; line-height: 1.4; color: var(--muted); }
+.ca-note code { display: block; margin-top: 3px; font: 600 12px/1.3 var(--mono); color: var(--paint); user-select: text; }

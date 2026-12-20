@@ -89,7 +89,7 @@
   // it, so a Home Screen icon keeps working after the router hands the PC a new address.
   const NAME = 'edge-cockpit.local';
   // The link waits for the answer (1.5 s at most), so a scanned code isn't spent on the old address.
-  const there = `http://${NAME}:${location.port}`;
+  const there = `${location.protocol}//${NAME}:${location.port}`;
   const moving = linked && /^[\d.]+$|^\[/.test(location.hostname) && !saved()?.token
     ? fetch(`${there}/manifest.webmanifest`, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(1500) })
       .then(() => { location.replace(`${there}/${location.search}${scanned ? `#pair=${scanned}` : ''}`); return true; }, () => false)
@@ -97,7 +97,7 @@
   function connect() {
     if (!linked) return;
     setState(phone.state === 'pair' ? 'pair' : 'connecting');
-    ws = new WebSocket(`ws://${location.host}/link`);
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/link`);
     ws.onmessage = e => {
       let m; try { m = JSON.parse(e.data); } catch { return; }
       if (m.t === 'hello') {

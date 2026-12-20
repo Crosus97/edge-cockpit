@@ -216,6 +216,8 @@ export default {
     },
     phones: {
       code: "Código de emparelhamento",
+      caTitle: "Para os tablets não se desligarem:",
+      caNote: "abra isto uma vez em cada tablet e confie no certificado (iPad: Definições > Geral > VPN e gestão de dispositivos para o instalar, depois Geral > Informações > Definições de confiança de certificados). Depois leia o código.",
       enable: "Dispositivos nesta rede",
       enableNote: "Desligado para a ligação e fecha a porta",
       help: "Leia o QR com um telemóvel ou tablet para o emparelhar (toque no QR para o ampliar). Noutro computador, abra o endereço e introduza o código. Num telemóvel, <b>Adicionar ao ecrã principal</b> abre-o em ecrã inteiro. O código muda a cada 2 minutos. Só os dispositivos emparelhados podem premir teclas.",
