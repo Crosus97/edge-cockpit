@@ -853,8 +853,9 @@ fn phones_only(handle: &AppHandle) -> bool {
 
 /// Not playing: the screen goes off, or the panel hides, as the player chose.
 fn idle(handle: &AppHandle) {
+    let app = handle.state::<App>();
     let (off, only) = {
-        let p = handle.state::<App>().prefs.lock().unwrap();
+        let p = app.prefs.lock().unwrap();
         (p.screen_off, p.phones_only)
     };
     if only {
