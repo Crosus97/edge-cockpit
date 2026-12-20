@@ -1012,6 +1012,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "time",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
