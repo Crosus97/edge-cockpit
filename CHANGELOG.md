@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Telemetry on 5.0 LIVE.** The game now wants its passphrase with every call and answers anything else with UNAUTHENTICATED, so the console stayed on Game.log and your keys. It now sends it, found by itself: the `SC_TELEMETRY_PASSPHRASE` environment variable, `server.game.telemetry.passphrase` in the channel's `user.cfg`, or the one the game saved in your profile (`USER\Client\<n>\Profiles\default\attributes.xml`, read only). Nothing to type. 4.10 takes calls without it, as before.
+
 ## 0.14.2
 
 - **3D views on three.js 0.187.** The system chart and the 3D Ship page use the current three.js. They look the same.

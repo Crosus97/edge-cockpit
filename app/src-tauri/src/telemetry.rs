@@ -4,8 +4,9 @@
 //!
 //! CIG publishes no schema. The messages below are our own description of the fields the
 //! console reads, with the field numbers the game uses (docs/telemetry.md lists them). Fields
-//! the console doesn't read are skipped when decoding. The service has no reflection, TLS or
-//! authentication, and only listens on the loopback address.
+//! the console doesn't read are skipped when decoding. The service has no reflection or TLS and
+//! only listens on the loopback address. From 5.0 LIVE every call carries the game's passphrase
+//! (`authorization: Bearer ...`, see [`passphrase_for`]); 4.10 takes calls without it.
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use serde::Serialize;
@@ -422,7 +423,7 @@ type Client = h2::client::SendRequest<Bytes>;
 
 /// The open link, for actions; None while the game doesn't answer.
 pub struct Link {
-    client: Mutex<Option<(Client, u16)>>,
+    client: Mutex<Option<(Client, u16, Option<String>)>>,
     /// A recording in progress: raw messages as the game sent them, for a bug report or to
     /// check a new game build. Every field is kept, including the ones the console doesn't read.
     rec: Mutex<Option<Recording>>,
@@ -475,14 +476,17 @@ impl Link {
     }
 }
 
-fn request(port: u16, method: &str) -> http::Request<()> {
-    http::Request::builder()
+fn request(port: u16, method: &str, pass: Option<&str>) -> http::Request<()> {
+    let mut req = http::Request::builder()
         .method("POST")
         .uri(format!("http://127.0.0.1:{port}/{SERVICE}/{method}"))
         .header("content-type", "application/grpc")
-        .header("te", "trailers")
-        .body(())
-        .expect("static request")
+        .header("te", "trailers");
+    // From 5.0 LIVE the game answers UNAUTHENTICATED (16) to a call without its passphrase.
+    if let Some(v) = pass.and_then(|p| http::HeaderValue::from_str(&format!("Bearer {p}")).ok()) {
+        req = req.header(http::header::AUTHORIZATION, v);
+    }
+    req.body(()).expect("static request")
 }
 
 fn grpc_status(h: &http::HeaderMap) -> Option<i32> {
@@ -490,9 +494,9 @@ fn grpc_status(h: &http::HeaderMap) -> Option<i32> {
 }
 
 /// A call with one message each way.
-async fn unary<Req: prost::Message, Resp: prost::Message + Default>(client: &Client, port: u16, method: &str, msg: &Req) -> Result<Resp, String> {
+async fn unary<Req: prost::Message, Resp: prost::Message + Default>(client: &Client, port: u16, pass: Option<&str>, method: &str, msg: &Req) -> Result<Resp, String> {
     let mut client = client.clone().ready().await.map_err(|e| e.to_string())?;
-    let (resp, mut send) = client.send_request(request(port, method), false).map_err(|e| e.to_string())?;
+    let (resp, mut send) = client.send_request(request(port, method, pass), false).map_err(|e| e.to_string())?;
     send.send_data(frame(msg), true).map_err(|e| e.to_string())?;
     let resp = resp.await.map_err(|e| e.to_string())?;
     // A failure with no body comes back as headers only.
@@ -519,9 +523,9 @@ impl Link {
     /// Asks the game to run an action. Ok("ok") when it did; otherwise why not:
     /// "no-link", "unknown", "inactive", "rate-limited", "failed", "hold", "filtered".
     pub async fn trigger(&self, action: &str, hold_ms: Option<u32>) -> Result<&'static str, String> {
-        let Some((client, port)) = self.client.lock().unwrap().clone() else { return Ok("no-link") };
+        let Some((client, port, pass)) = self.client.lock().unwrap().clone() else { return Ok("no-link") };
         let req = pb::TriggerRequest { action_name: action.to_string(), hold_ms };
-        let call = unary::<_, pb::TriggerResponse>(&client, port, "TriggerGameAction", &req);
+        let call = unary::<_, pb::TriggerResponse>(&client, port, pass.as_deref(), "TriggerGameAction", &req);
         let out = match tokio::time::timeout(Duration::from_millis(1500), call).await {
             Ok(Ok(resp)) => Ok(status_name(resp.status)),
             Ok(Err(e)) => Err(e),
@@ -593,10 +597,81 @@ pub fn cfg_on(cfg: &str) -> bool {
     cfg_value(cfg, CFG_KEY).is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true"))
 }
 
+/// An environment variable that names the passphrase, over everything else.
+pub const PASS_ENV: &str = "SC_TELEMETRY_PASSPHRASE";
+pub const PASS_KEY: &str = "server.game.telemetry.passphrase";
+
+/// The game's telemetry passphrase (5.0 and later), looked for in this order: the
+/// SC_TELEMETRY_PASSPHRASE environment variable, `server.game.telemetry.passphrase` in the
+/// channel's user.cfg, then the one the game saved in the player's profile
+/// (`USER\Client\<n>\Profiles\default\attributes.xml`, the newest first). None on a game
+/// that has none (4.10): then calls go without it, as before.
+pub fn passphrase_for(channel: Option<&Path>) -> Option<String> {
+    let env = std::env::var(PASS_ENV).ok();
+    let cfg = channel.and_then(|c| std::fs::read_to_string(c.join("user.cfg")).ok()).and_then(|cfg| cfg_value(&cfg, PASS_KEY));
+    let profile = channel.and_then(profile_passphrase);
+    [env, cfg, profile].into_iter().flatten().map(|p| p.trim().to_string()).find(|p| valid_passphrase(p))
+}
+
+/// 1 to 128 printable ASCII characters, as the game takes them.
+fn valid_passphrase(p: &str) -> bool {
+    (1..=128).contains(&p.len()) && p.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
+/// A child folder by name, without regard to case (Windows doesn't care, the game's own
+/// folders vary).
+fn child_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)))
+}
+
+fn profile_passphrase(channel: &Path) -> Option<String> {
+    let clients = child_dir(&child_dir(channel, "USER")?, "Client")?;
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(clients)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let f = child_dir(&child_dir(&e.path(), "Profiles")?, "default")?.join("attributes.xml");
+            let when = std::fs::metadata(&f).and_then(|m| m.modified()).ok()?;
+            Some((when, f))
+        })
+        .collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    files.into_iter().find_map(|(_, f)| std::fs::read_to_string(f).ok().and_then(|x| attr_value(&x, "GameTelemetryPassphrase")))
+}
+
+/// The `value` of `<Attr name="NAME" value="..."/>` in the profile's attributes.xml.
+fn attr_value(xml: &str, name: &str) -> Option<String> {
+    xml.split('<').filter(|t| t.trim_start().starts_with("Attr")).find_map(|tag| {
+        (xml_attr(tag, "name")? == name).then(|| xml_attr(tag, "value")).flatten()
+    })
+}
+
+fn xml_attr(tag: &str, key: &str) -> Option<String> {
+    let mut rest = tag;
+    while let Some(i) = rest.find(key) {
+        let before = rest[..i].chars().last();
+        let after = rest[i + key.len()..].trim_start();
+        rest = &rest[i + key.len()..];
+        if !before.is_none_or(char::is_whitespace) {
+            continue;
+        }
+        let Some(after) = after.strip_prefix('=') else { continue };
+        let after = after.trim_start();
+        let q = after.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let end = after[1..].find(q)?;
+        return Some(unescape(&after[1..1 + end]));
+    }
+    None
+}
+
+fn unescape(v: &str) -> String {
+    v.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
 /// The game's action names, and when to ask again: soon while it gives none, rarely on a game
 /// without actions (4.10).
-async fn list_actions(client: &Client, port: u16) -> (Vec<String>, Duration) {
-    match tokio::time::timeout(Duration::from_secs(2), unary::<_, pb::ListResponse>(client, port, "ListTriggerableActions", &pb::Empty {})).await {
+async fn list_actions(client: &Client, port: u16, pass: Option<&str>) -> (Vec<String>, Duration) {
+    match tokio::time::timeout(Duration::from_secs(2), unary::<_, pb::ListResponse>(client, port, pass, "ListTriggerableActions", &pb::Empty {})).await {
         Ok(Ok(list)) if !list.actions.is_empty() => (list.actions.into_iter().map(|a| a.action_name).collect(), Duration::from_secs(60)),
         Ok(Err(e)) if e == "grpc-status 12" => (vec![], Duration::from_secs(120)),
         _ => (vec![], Duration::from_secs(5)),
@@ -636,15 +711,17 @@ pub async fn run(link: std::sync::Arc<Link>, channel: impl Fn() -> Option<PathBu
         }
     };
     loop {
-        let port = port_for(channel().as_deref());
-        let _ = session(&link, port, &mut send).await;
+        let dir = channel();
+        let port = port_for(dir.as_deref());
+        let pass = passphrase_for(dir.as_deref());
+        let _ = session(&link, port, pass, &mut send).await;
         *link.client.lock().unwrap() = None;
         send(Update { link: "off", port, actions: vec![], live: Live::default() });
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
 }
 
-async fn session(link: &Link, port: u16, send: &mut impl FnMut(Update)) -> Result<(), String> {
+async fn session(link: &Link, port: u16, pass: Option<String>, send: &mut impl FnMut(Update)) -> Result<(), String> {
     let tcp = tokio::time::timeout(Duration::from_secs(1), tokio::net::TcpStream::connect(("127.0.0.1", port)))
         .await
         .map_err(|_| "timeout".to_string())?
@@ -654,33 +731,33 @@ async fn session(link: &Link, port: u16, send: &mut impl FnMut(Update)) -> Resul
     let driver = tokio::spawn(async move {
         let _ = conn.await;
     });
-    let result = stream(link, client, port, send).await;
+    let result = stream(link, client, port, pass, send).await;
     driver.abort();
     result
 }
 
-async fn stream(link: &Link, client: Client, port: u16, send: &mut impl FnMut(Update)) -> Result<(), String> {
+async fn stream(link: &Link, client: Client, port: u16, pass: Option<String>, send: &mut impl FnMut(Update)) -> Result<(), String> {
     // The actions the game takes. Asked again while streaming: in the menu or while a map loads
     // 5.0 may give none, or no answer in time. A game that only shares state (4.10) answers
     // "unimplemented", so it is asked rarely.
-    let (mut actions, again) = list_actions(&client, port).await;
+    let (mut actions, again) = list_actions(&client, port, pass.as_deref()).await;
     let shared = std::sync::Arc::new(Mutex::new(actions.clone()));
     let refresh = {
-        let (client, shared) = (client.clone(), shared.clone());
+        let (client, shared, pass) = (client.clone(), shared.clone(), pass.clone());
         tokio::spawn(async move {
             let mut wait = again;
             loop {
                 tokio::time::sleep(wait).await;
-                let (got, next) = list_actions(&client, port).await;
+                let (got, next) = list_actions(&client, port, pass.as_deref()).await;
                 *shared.lock().unwrap() = got;
                 wait = next;
             }
         })
     };
     let _stop = AbortOnDrop(refresh);
-    *link.client.lock().unwrap() = Some((client.clone(), port));
+    *link.client.lock().unwrap() = Some((client.clone(), port, pass.clone()));
     let mut ready = client.ready().await.map_err(|e| e.to_string())?;
-    let (resp, mut tx) = ready.send_request(request(port, "TelemetryStream"), false).map_err(|e| e.to_string())?;
+    let (resp, mut tx) = ready.send_request(request(port, "TelemetryStream", pass.as_deref()), false).map_err(|e| e.to_string())?;
     tx.send_data(frame(&pb::Empty {}), true).map_err(|e| e.to_string())?;
     let resp = resp.await.map_err(|e| e.to_string())?;
     if grpc_status(resp.headers()).is_some_and(|s| s != 0) {
@@ -855,6 +932,34 @@ mod tests {
     }
 
     #[test]
+    fn passphrase_from_profile_and_cfg() {
+        let root = std::env::temp_dir().join(format!("ec-pass-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // Folder names in either case, as the game's own vary.
+        let old = root.join("user/Client/0/profiles/default");
+        let new = root.join("user/Client/1/Profiles/DEFAULT");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("attributes.xml"), r#"<Attributes><Attr name="GameTelemetryPassphrase" value="old"/></Attributes>"#).unwrap();
+        // Of two clients, the newest profile wins.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("attributes.xml"), "<Attributes>\n <Attr name=\"Other\" value=\"x\"/>\n <Attr name=\"GameTelemetryPassphrase\" value=\"a&amp;b &quot;c&quot;\"/>\n</Attributes>").unwrap();
+        assert_eq!(passphrase_for(Some(&root)).as_deref(), Some("a&b \"c\""));
+        std::fs::write(root.join("user.cfg"), "server.game.telemetry.enabled=1\nserver.game.telemetry.passphrase = FromCfg\n").unwrap();
+        assert_eq!(passphrase_for(Some(&root)).as_deref(), Some("FromCfg"));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(passphrase_for(None), None);
+    }
+
+    #[test]
+    fn request_carries_the_passphrase() {
+        let r = request(2942, "TelemetryStream", Some("Secret 1"));
+        assert_eq!(r.headers().get("authorization").unwrap(), "Bearer Secret 1");
+        assert!(request(2942, "TelemetryStream", None).headers().get("authorization").is_none());
+        assert!(!valid_passphrase("") && !valid_passphrase("tab\there") && valid_passphrase("MySecret123"));
+    }
+
+    #[test]
     fn status_names() {
         assert_eq!(status_name(1), "ok");
         assert_eq!(status_name(7), "filtered");
@@ -871,7 +976,14 @@ mod tests {
             let mut conn = h2::server::handshake(tcp).await.unwrap();
             while let Some(Ok((req, mut respond))) = conn.accept().await {
                 let path = req.uri().path().to_string();
+                let authorized = req.headers().get("authorization").is_some_and(|v| v == "Bearer Secret");
                 tokio::spawn(async move {
+                    if !authorized {
+                        // 5.0 LIVE: no passphrase, or the wrong one.
+                        let no = http::Response::builder().header("content-type", "application/grpc").header("grpc-status", "16").body(()).unwrap();
+                        respond.send_response(no, true).unwrap();
+                        return;
+                    }
                     let ok = http::Response::builder().header("content-type", "application/grpc").body(()).unwrap();
                     let mut tx = respond.send_response(ok, false).unwrap();
                     let mut trailers = http::HeaderMap::new();
@@ -905,7 +1017,7 @@ mod tests {
         let len = u32::from_be_bytes(file[nl + 5..nl + 9].try_into().unwrap()) as usize;
         assert_eq!(pb::StreamResponse::decode(&file[nl + 9..nl + 9 + len]).unwrap(), prospector());
         let mut keep = |u| seen.push(u);
-        let streaming = session(&link, port, &mut keep);
+        let streaming = session(&link, port, Some("Secret".into()), &mut keep);
         let (result, status) = tokio::join!(streaming, async {
             tokio::time::sleep(Duration::from_millis(100)).await;
             link.trigger("v_lights", None).await
