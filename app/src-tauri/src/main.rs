@@ -785,6 +785,12 @@ fn set_pref(handle: AppHandle, app: State<'_, App>, name: String, value: bool) {
             let _ = item.0.set_checked(value);
         }
     }
+    // Turned on from the PC's own window: it goes now, and comes back from the tray.
+    if name == "phones_only" && value {
+        app.wake_gen.fetch_add(1, Ordering::SeqCst);
+        set_dark(&handle, false);
+        show_panel(&handle, false);
+    }
 }
 
 /// The tray's Start with Windows tick, kept in step with the setting.
