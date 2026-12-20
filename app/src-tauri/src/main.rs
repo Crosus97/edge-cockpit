@@ -81,13 +81,15 @@ struct Prefs {
     display: Option<String>,
     /// Serve the console to phones on the home network.
     phones: bool,
+    /// Phones and tablets only: the PC's own window stays hidden unless opened from the tray.
+    phones_only: bool,
     /// The day backlight level, while Night mode holds the backlight down.
     night_saved: Option<u32>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { autostart: true, screen_off: true, saved_backlight: None, display: None, phones: false, night_saved: None }
+        Prefs { autostart: true, screen_off: true, saved_backlight: None, display: None, phones: false, phones_only: false, night_saved: None }
     }
 }
 
@@ -745,6 +747,7 @@ fn quit(handle: AppHandle) {
 struct PrefsView {
     autostart: bool,
     screen_off: bool,
+    phones_only: bool,
     /// None until the screen has gone off once; then whether the backlight could be turned down.
     backlight: Option<bool>,
     version: String,
@@ -756,6 +759,7 @@ fn get_prefs(handle: AppHandle, app: State<'_, App>) -> PrefsView {
     PrefsView {
         autostart: p.autostart,
         screen_off: p.screen_off,
+        phones_only: p.phones_only,
         backlight: *app.ddc.lock().unwrap(),
         version: handle.package_info().version.to_string(),
     }
@@ -768,6 +772,7 @@ fn set_pref(handle: AppHandle, app: State<'_, App>, name: String, value: bool) {
         match name.as_str() {
             "autostart" => p.autostart = value,
             "screen_off" => p.screen_off = value,
+            "phones_only" => p.phones_only = value,
             _ => return,
         }
         p.clone()
@@ -841,10 +846,21 @@ fn wake(handle: &AppHandle) {
     });
 }
 
+/// Phones and tablets only: the PC's window shows only when asked for, from the tray.
+fn phones_only(handle: &AppHandle) -> bool {
+    handle.state::<App>().prefs.lock().unwrap().phones_only
+}
+
 /// Not playing: the screen goes off, or the panel hides, as the player chose.
 fn idle(handle: &AppHandle) {
-    let off = handle.state::<App>().prefs.lock().unwrap().screen_off;
-    if off {
+    let (off, only) = {
+        let p = handle.state::<App>().prefs.lock().unwrap();
+        (p.screen_off, p.phones_only)
+    };
+    if only {
+        set_dark(handle, false);
+        show_panel(handle, false);
+    } else if off {
         show_panel(handle, true);
         set_dark(handle, true);
     } else {
@@ -990,7 +1006,10 @@ fn game_started(handle: &AppHandle, pid: u32) {
         return;
     }
     app.rescan.store(true, Ordering::SeqCst);
-    wake(handle);
+    // With phones only, the game starting doesn't bring the window up over the player's screen.
+    if !phones_only(handle) {
+        wake(handle);
+    }
     let h = handle.clone();
     std::thread::spawn(move || {
         #[cfg(windows)]
@@ -1595,6 +1614,9 @@ fn main() {
                 let (x, y, wd, ht) = edge_rect(&w).unwrap_or((40, 40, 1600, 450));
                 let got = win::setup_panel(raw, x, y, wd, ht);
                 record_fit(&handle, (x, y, wd, ht), got);
+                if phones_only(&handle) {
+                    win::hide_panel();
+                }
             }
             #[cfg(not(windows))]
             {
@@ -1623,7 +1645,7 @@ fn main() {
                 let background = std::env::args().any(|a| a == "--background") || win::started_at_signin();
                 #[cfg(not(windows))]
                 let background = std::env::args().any(|a| a == "--background");
-                if background {
+                if background || phones_only(&handle) {
                     idle(&handle);
                 } else {
                     wake(&handle);

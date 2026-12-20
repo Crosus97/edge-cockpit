@@ -26,7 +26,24 @@ const CODE_TRIES: u32 = 5;
 /// Game.log lines kept for a phone that connects later (the console's own filter keeps it small).
 const LOG_KEEP: usize = 20_000;
 /// What a phone may show: a plate of the ship page, or any plate with a swipe.
-pub const PLATES: [&str; 7] = ["swipe", "status", "power", "role", "flight", "gear", "signature"];
+pub const PLATES: [&str; 8] = ["swipe", "tablet", "status", "power", "role", "flight", "gear", "signature"];
+/// The plates a phone can show side by side: two or three of these, joined with commas
+/// ("power,flight"), sized together to fill a tablet.
+pub const GROUPABLE: [&str; 5] = ["status", "power", "role", "flight", "gear"];
+
+/// One of PLATES, or a group of two or three GROUPABLE plates without repeats.
+pub fn valid_plate(pl: &str) -> bool {
+    if PLATES.contains(&pl) {
+        return true;
+    }
+    let parts: Vec<&str> = pl.split(',').collect();
+    (2..=3).contains(&parts.len()) && parts.iter().all(|k| GROUPABLE.contains(k)) && parts.iter().enumerate().all(|(i, k)| !parts[..i].contains(k))
+}
+
+/// The plates a phone takes off the PC's console when its mode is move (never the status plate).
+fn moved_plates(plate: &str) -> Vec<String> {
+    plate.split(',').filter(|k| matches!(*k, "power" | "role" | "flight" | "gear")).map(str::to_string).collect()
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Phone {
@@ -34,7 +51,7 @@ pub struct Phone {
     pub name: String,
     /// Hex of 32 random bytes.
     token: String,
-    /// One of PLATES.
+    /// One of PLATES, or a group (see valid_plate).
     pub plate: String,
     /// "copy" (the plate shows here and on the phone) or "move" (only on the phone).
     pub mode: String,
@@ -235,7 +252,7 @@ impl Phones {
             .iter()
             .map(|p| PhoneView { id: p.id.clone(), name: p.name.clone(), plate: p.plate.clone(), mode: p.mode.clone(), online: online.contains(p.id.as_str()), seen: p.seen })
             .collect();
-        let moved = list.iter().filter(|p| p.online && p.mode == "move" && !matches!(p.plate.as_str(), "swipe" | "status" | "signature")).map(|p| p.plate.clone()).collect();
+        let moved = list.iter().filter(|p| p.online && p.mode == "move").flat_map(|p| moved_plates(&p.plate)).collect();
         View {
             enabled: g.enabled,
             // The QR also carries the code (after #, so it never reaches the server as a path):
@@ -262,7 +279,7 @@ impl Phones {
     pub fn configure(&self, id: &str, plate: Option<&str>, mode: Option<&str>) -> bool {
         let mut g = self.0.lock().unwrap();
         let Some(p) = g.list.iter_mut().find(|p| p.id == id) else { return false };
-        if let Some(pl) = plate.filter(|pl| PLATES.contains(pl)) {
+        if let Some(pl) = plate.filter(|pl| valid_plate(pl)) {
             p.plate = pl.to_string();
         }
         if let Some(m) = mode.filter(|m| *m == "copy" || *m == "move") {
@@ -708,6 +725,16 @@ async fn link<H: Host>(host: std::sync::Arc<H>, ws: Ws, ua: String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plate_groups() {
+        assert!(valid_plate("swipe") && valid_plate("flight") && valid_plate("power,flight") && valid_plate("status,power,gear"));
+        assert!(!valid_plate("power,power") && valid_plate("power"));
+        assert!(!valid_plate("power,signature") && !valid_plate("swipe,flight") && !valid_plate("a,b") && !valid_plate("power,flight,gear,role") && !valid_plate(""));
+        assert_eq!(moved_plates("status,power,flight"), ["power", "flight"]);
+        assert_eq!(moved_plates("swipe"), Vec::<String>::new());
+        assert_eq!(moved_plates("gear"), ["gear"]);
+    }
+
     use super::*;
 
     #[test]

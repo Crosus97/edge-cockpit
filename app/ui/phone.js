@@ -313,6 +313,127 @@ export function previewPlate(plate, aw, ah, host) {
 // Short names, so a rail label stays on one line with its view number. Plates without a slot go by
 // their title, in the console's language.
 const NAMES = { status: tr('ph.name.status'), power: tr('ph.name.power'), role: tr('ph.name.role'), flight: tr('ph.name.flight'), gear: tr('ph.name.gear'), [tr('scenes.commodities').toLowerCase()]: tr('ph.name.prices'), [tr('scenes.commsAndMap').toLowerCase()]: tr('ph.name.comms'), [tr('scenes.systemChart').toLowerCase()]: tr('ph.name.chart') };
+// ---------- a group: two or three plates side by side ----------
+
+/** The plates a phone can show together, and how a tap on one changes the choice. */
+export const GROUPABLE = ['status', 'power', 'role', 'flight', 'gear'];
+export const platesOf = v => String(v || '').split(',').filter(Boolean);
+/** Swipe and Signature stand alone. A tap on another plate adds it to the group or takes it out,
+ *  up to three; the last one left stays. */
+export function pickPlate(now, k) {
+  if (!GROUPABLE.includes(k)) return k;
+  const set = platesOf(now).filter(x => GROUPABLE.includes(x));
+  if (set.includes(k)) return set.length > 1 ? set.filter(x => x !== k).join(',') : k;
+  return (set.length >= 3 ? [k] : [...set, k]).sort((a, b) => GROUPABLE.indexOf(a) - GROUPABLE.indexOf(b)).join(',');
+}
+/** Whether a choice holds a plate the phone can take off the PC (move mode). */
+export const canMove = v => platesOf(v).some(k => ['power', 'role', 'flight', 'gear'].includes(k));
+
+const stagePos = el => [el.offsetLeft + (el.offsetParent === ctx.stage ? 0 : el.offsetParent.offsetLeft), el.offsetTop + (el.offsetParent === ctx.stage ? 0 : el.offsetParent.offsetTop)];
+
+/** Tablet: the page's plates as windows, as big as the screen allows, in one to three rows. */
+function arrange(list, a) {
+  let best = null;
+  for (let r = 1; r <= Math.min(3, list.length); r++) {
+    const per = Math.ceil(list.length / r), rows = [];
+    for (let i = 0; i < list.length; i += per) rows.push(list.slice(i, i + per));
+    const rw = rows.map(row => row.reduce((x, p) => x + p.offsetWidth, 0) + GAP * (row.length - 1));
+    const rh = rows.map(row => Math.max(...row.map(p => p.offsetHeight)));
+    const W = Math.max(...rw), H = rh.reduce((x, y) => x + y, 0) + GAP * (rows.length - 1);
+    const sc = Math.min(a.w / W, a.h / H, MAX_S);
+    if (!best || sc > best.s + 0.001) best = { rows, rw, rh, W, H, s: sc };
+  }
+  return best;
+}
+
+function showGroup(list, a) {
+  const { rows, rw, rh, W, H, s } = arrange(list, a);
+  const [ox, oy] = stagePos(list[0]);
+  let y = 0;
+  rows.forEach((row, i) => {
+    let x = (W - rw[i]) / 2;
+    for (const p of row) {
+      const [px, py] = stagePos(p);
+      p.style.translate = `${ox + x - px}px ${oy + y - py}px`;
+      p.classList.add('ph-on');
+      x += p.offsetWidth + GAP;
+    }
+    y += rh[i] + GAP;
+  });
+  scale = s;
+  mini.hidden = true;
+  const tx = a.x + (a.w - W * s) / 2, ty = a.y + (a.h - H * s) / 2;
+  ctx.stage.style.transform = `translate(${tx - ox * s}px, ${ty - oy * s}px) scale(${s})`;
+  document.body.dataset.phView = list.map(p => nameOf(p)).join(' · ');
+  $('ph-pin').hidden = true;
+}
+
+// A page too wide to show big enough at once is split into windows of plates that are, in
+// console order; the rail along the bottom steps through them.
+let tabWins = [], tabSeen = {};
+function tabWindows(list, a) {
+  if (list.length < 2 || arrange(list, a).s >= GOOD) return [list];
+  const wins = [];
+  let cur = [];
+  for (const p of list) {
+    if (cur.length && arrange([...cur, p], a).s < GOOD) { wins.push(cur); cur = []; }
+    cur.push(p);
+  }
+  wins.push(cur);
+  return wins;
+}
+function showTab(plates) {
+  views = [];
+  const list = tabPlates(plates).sort((p, q) => stagePos(p)[0] - stagePos(q)[0]);
+  const full = tabArea();
+  const railed = { ...full, h: full.h - 66 };
+  tabWins = tabWindows(list, railed);
+  const a = tabWins.length > 1 ? railed : full;
+  const key = ctx.current?.() ?? '';
+  const k = Math.min(tabSeen[key] ?? 0, tabWins.length - 1);
+  const show = i => {
+    tabSeen[key] = i;
+    for (const p of plates) { p.classList.remove('ph-on'); p.style.translate = ''; }
+    showGroup(tabWins[i], a);
+    [...rail.children].forEach((b, j) => b.classList.toggle('cur', j === i));
+  };
+  rail.replaceChildren(...tabWins.map((w, i) => {
+    const b = document.createElement('button');
+    b.textContent = w.map(p => nameOf(p)).join(' · ');
+    b.addEventListener('click', () => { ctx.tick?.('page'); show(i); });
+    return b;
+  }));
+  rail.hidden = tabWins.length < 2;
+  rail.dataset.n = tabWins.length;
+  show(k);
+}
+
+// The tablet's top bar holds the console's own page keys, moved out of the status plate.
+const TAB_H = 64;
+const tabbed = () => me.plate === 'tablet' || platesOf(me.plate).length > 1;
+function tabArea() {
+  const { t, b, l, r } = insets();
+  const x = Math.max(l, 8), y = Math.max(t, 6) + TAB_H + 8;
+  return { land: innerWidth > innerHeight, x, y, w: innerWidth - x - Math.max(r, 8), h: innerHeight - y - Math.max(b, 8) };
+}
+function keysTo(bar) {
+  const keys = $('softkeys');
+  if (!keys) return;
+  const home = bar ? $('ph-tabbar') : $('status');
+  if (keys.parentElement !== home) home.appendChild(keys);
+  $('ph-tabbar').hidden = !bar;
+  document.body.classList.toggle('ph-tab', bar);
+}
+/** What a tablet shows on this page: the chosen plates where the page has them, else all of its plates. */
+function tabPlates(plates) {
+  const want = platesOf(me.plate);
+  const shown = plates.filter(p => p.offsetWidth && p.offsetHeight);
+  const pick = shown.filter(p => want.includes(keyOf(p)));
+  if (pick.some(p => p.id !== 'status')) return pick;
+  const rest = shown.filter(p => p.id !== 'status');
+  return rest.length ? [...(want.includes('status') ? [$('status')] : []), ...rest] : [$('status')];
+}
+
 const keyOf = el => el.id === 'status' ? 'status' : el.dataset.slot || el.querySelector(':scope > .title')?.textContent.trim().toLowerCase() || 'plate';
 const nameOf = el => NAMES[keyOf(el)] || el.querySelector(':scope > .title')?.textContent.trim() || el.querySelector(':scope > .rtitle span')?.textContent.trim() || tr('ed.plate');
 
@@ -353,7 +474,9 @@ export function layout() {
   if (sp) sp.hidden = !only;
   if (only) { if (mini) mini.hidden = true; return; }
   const plates = [$('status'), ...$('console').querySelectorAll(':scope > .plate')];
-  for (const p of plates) { unfold(p); p.classList.remove('ph-on'); }
+  for (const p of plates) { unfold(p); p.classList.remove('ph-on'); p.style.translate = ''; }
+  keysTo(tabbed());
+  if (tabbed()) { document.body.classList.remove('ph-land'); showTab(plates); return; }
   const now = ctx.current?.() ?? null;
   if (now !== page) { page = now; if (me.plate === 'swipe') cur = { plate: null, view: 0, ...seen[page] }; }
   // A phone given one plate of the ship page keeps to it, where the page has it.
@@ -490,7 +613,7 @@ export function repainted(els) {
 /** This phone's plate and mode, as the PC has them. */
 export function configure(c) {
   me = { ...me, ...c };
-  if (me.plate !== 'swipe') cur = { plate: me.plate, view: 0 };
+  if (me.plate !== 'swipe') cur = { plate: platesOf(me.plate)[0], view: 0 };
   ctx?.fit();
 }
 
@@ -499,7 +622,8 @@ export const allPlates = () => me.plate === 'swipe';
 
 /** Leaves phone layout for the whole console. */
 export function clear() {
-  for (const p of [$('status'), ...$('console').querySelectorAll(':scope > .plate')]) { unfold(p); p.classList.remove('ph-on'); }
+  if (ctx) keysTo(false);
+  for (const p of [$('status'), ...$('console').querySelectorAll(':scope > .plate')]) { unfold(p); p.classList.remove('ph-on'); p.style.translate = ''; }
   if (mini) mini.hidden = true;
   views = [];
 }
@@ -514,7 +638,8 @@ export function init(c) {
     <span class="ph-ship" id="ph-ship"></span>
     <button class="ph-gear" id="ph-gear" aria-label="${tr('ph.thisDevice')}"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button></header>
     <div class="ph-mini" id="ph-mini" hidden></div>
-    <nav class="ph-rail" id="ph-rail"></nav>`;
+    <nav class="ph-rail" id="ph-rail"></nav>
+    <div class="ph-tabbar" id="ph-tabbar" hidden></div>`;
   document.body.appendChild(chrome);
   rail = $('ph-rail'); mini = $('ph-mini');
   swipeRail();
@@ -567,7 +692,7 @@ function paintDigits() {
 
 // ---------- this phone's settings ----------
 
-const PLATE_OPTS = [['swipe', tr('ph.all')], ...['status', 'power', 'role', 'flight', 'gear', 'signature'].map(k => [k, tr(`ph.name.${k}`)])];
+const PLATE_OPTS = [['swipe', tr('ph.all')], ['tablet', tr('ph.name.tablet')], ...['status', 'power', 'role', 'flight', 'gear', 'signature'].map(k => [k, tr(`ph.name.${k}`)])];
 let sheet = null;
 const ONOFF = [['on', tr('common.on')], ['off', tr('common.off')]];
 /** This phone's own settings: its plate, Copy or Move, touch feedback, unpair. */
@@ -577,7 +702,7 @@ export function openSettings({ set, opts, setOpt, vibrates }) {
     sheet.className = 'ph-sheet';
     document.body.appendChild(sheet);
   }
-  const seg = (name, list, v) => `<span class="seg" data-seg="${name}">${list.map(([k, l]) => `<button data-v="${k}" class="${k === v ? 'cur' : ''}">${l}</button>`).join('')}</span>`;
+  const seg = (name, list, v) => `<span class="seg" data-seg="${name}">${list.map(([k, l]) => `<button data-v="${k}" class="${(name === 'plate' ? platesOf(v).includes(k) : k === v) ? 'cur' : ''}">${l}</button>`).join('')}</span>`;
   sheet.innerHTML = `<div class="ph-card"><button class="close" aria-label="${tr('common.close')}"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     <small>${tr('ph.thisDevice')}</small><h3>${(me.name || tr('ph.device')).replace(/[<>&]/g, '')}</h3>
     <h4>${tr('ph.set.shows')}</h4>${seg('plate', PLATE_OPTS, me.plate)}
@@ -594,11 +719,13 @@ export function openSettings({ set, opts, setOpt, vibrates }) {
   sheet.hidden = false;
   sheet.querySelector('.close').addEventListener('click', () => { sheet.hidden = true; });
   sheet.querySelectorAll('.seg').forEach(sg => sg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
-    sg.querySelectorAll('button').forEach(x => x.classList.toggle('cur', x === b));
-    const name = sg.dataset.seg, v = b.dataset.v;
+    const name = sg.dataset.seg;
+    const v = name === 'plate' ? pickPlate(me.plate, b.dataset.v) : b.dataset.v;
+    sg.querySelectorAll('button').forEach(x => x.classList.toggle('cur', name === 'plate' ? platesOf(v).includes(x.dataset.v) : x === b));
+    if (name === 'plate') sheet.querySelector('.seg[data-seg=mode]').classList.toggle('off', !canMove(v));
     if (['mute', 'sound', 'alertSound', 'vibrate'].includes(name)) setOpt(name, v === 'on');
     else set(name === 'plate' ? v : null, name === 'mode' ? v : null);
   })));
-  sheet.querySelector('.seg[data-seg=mode]').classList.toggle('off', ['swipe', 'status', 'signature'].includes(me.plate));
+  sheet.querySelector('.seg[data-seg=mode]').classList.toggle('off', !canMove(me.plate));
   sheet.querySelector('#ph-unpair').addEventListener('click', () => { sheet.hidden = true; window.__EC_PHONE__?.forget(); });
 }

@@ -169,6 +169,8 @@ export default {
     screen: {
       screenOff: "Ecrã desligado quando não joga",
       screenOffNote: "Acorda quando o Star Citizen arranca, ou com um toque",
+      phonesOnly: "Só telemóveis e tablets",
+      phonesOnlyNote: "A janela do PC fica escondida, também quando o jogo arranca. Abra-a pelo ícone da bandeja",
       night: "Modo noturno",
       nightNote: "Para salas escuras",
       large: "Texto grande",
@@ -705,6 +707,7 @@ export default {
   phones: {
     plate: {
       swipe: "Todas",
+      tablet: "Tablet",
       status: "Estado",
       power: "Energia",
       role: "Função",
@@ -1447,6 +1450,7 @@ export default {
   ph: {
     name: {
       status: "Estado",
+      tablet: "Tablet",
       power: "Energia",
       role: "Função",
       flight: "Voo",

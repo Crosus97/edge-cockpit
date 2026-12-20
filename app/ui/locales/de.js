@@ -169,6 +169,8 @@ export default {
     screen: {
       screenOff: "Bildschirm aus, wenn nicht gespielt wird",
       screenOffNote: "Wacht beim Start von Star Citizen auf, oder bei Berührung",
+      phonesOnly: "Nur Handys und Tablets",
+      phonesOnlyNote: "Das PC-Fenster bleibt verborgen, auch beim Spielstart. Über das Tray-Symbol öffnen",
       night: "Nachtmodus",
       nightNote: "Für dunkle Räume",
       large: "Große Beschriftung",
@@ -704,6 +706,7 @@ export default {
   phones: {
     plate: {
       swipe: "Alle",
+      tablet: "Tablet",
       status: "Status",
       power: "Energie",
       role: "Rolle",
@@ -1446,6 +1449,7 @@ export default {
   ph: {
     name: {
       status: "Status",
+      tablet: "Tablet",
       power: "Energie",
       role: "Rolle",
       flight: "Flug",

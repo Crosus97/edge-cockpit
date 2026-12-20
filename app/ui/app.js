@@ -1360,7 +1360,7 @@ function paintSoftkeys() {
 
 // ---------- settings sheet ----------
 // Start with Windows and Screen off live in the app, since they matter before the console loads.
-const APP_OPTS = ['autostart', 'screen_off'];
+const APP_OPTS = ['autostart', 'screen_off', 'phones_only'];
 function setOpt(name, v) {
   opts[name] = v;
   if (APP_OPTS.includes(name)) bridge.setPref(name, v); else store.set(name, v);
@@ -1574,7 +1574,7 @@ $('qt').querySelector('svg').innerHTML = GLYPHS.quantum;
 
 // ---------- profile: settings, plate order, ship roles and keyboard binds in one file ----------
 // Saved as Documents\Edge Cockpit\profile.json, to copy to another PC or keep as a backup.
-const PROFILE_OPTS = ['layout', 'gameSend', 'night', 'nightLight', 'sound', 'flash', 'auto', 'recap', 'alertSound', 'mute', 'anywhere', 'stack', 'large', 'shapes', 'calm', 'makerTheme', 'plates', 'shipPages', 'size', 'autostart', 'screen_off'];
+const PROFILE_OPTS = ['layout', 'gameSend', 'night', 'nightLight', 'sound', 'flash', 'auto', 'recap', 'alertSound', 'mute', 'anywhere', 'stack', 'large', 'shapes', 'calm', 'makerTheme', 'plates', 'shipPages', 'size', 'autostart', 'screen_off', 'phones_only'];
 const KEPT_AS_IS = new Set(['layout', 'night', 'nightLight', 'makerTheme', 'plates', 'size']);
 /** The keyboard binds in an actionmaps.xml, as a Control Profile the game can load. */
 function bindsProfile(text) {
@@ -2517,7 +2517,7 @@ async function poll() {
 }
 
 // ---------- phones: Settings > Phones on the PC ----------
-const PLATES = ['swipe', 'status', 'power', 'role', 'flight', 'gear', 'signature'].map(k => [k, tr(`phones.plate.${k}`)]);
+const PLATES = ['swipe', 'tablet', 'status', 'power', 'role', 'flight', 'gear', 'signature'].map(k => [k, tr(`phones.plate.${k}`)]);
 const PLATE_NAMES = Object.fromEntries(PLATES);
 let phonesState = null;
 async function paintPhones() {
@@ -2531,19 +2531,21 @@ async function paintPhones() {
   $('ph-code').textContent = v.code ? `${v.code.slice(0, 3)} ${v.code.slice(3)}` : '––– –––';
   $('ph-addr').textContent = v.url || '';
   const esc = controls.esc;
-  const seg = (cls, list, val, na) => `<span class="seg ${cls}${na ? ' na' : ''}">${list.map(([k, l]) => `<button data-v="${k}" class="${k === val ? 'cur' : ''}">${l}</button>`).join('')}</span>`;
+  const seg = (cls, list, val, na) => `<span class="seg ${cls}${na ? ' na' : ''}">${list.map(([k, l]) => `<button data-v="${k}" class="${(cls === 'which' ? phone.platesOf(val).includes(k) : k === val) ? 'cur' : ''}">${l}</button>`).join('')}</span>`;
   const ago = s => { const m = Math.round((Date.now() / 1000 - s) / 60); return m < 2 ? tr('phones.justNow') : m < 120 ? tr('phones.minsAgo', { n: m }) : m < 2880 ? tr('phones.hoursAgo', { n: Math.round(m / 60) }) : trn('phones.daysAgo', Math.round(m / 1440)); };
   const here = ['status', 'power', 'role', 'flight', 'gear'];
   const gone = new Set(v.moved);
   const rows = v.list.map(p => `<div class="opt choice${p.online ? '' : ' off'}" data-id="${esc(p.id)}">${controls.icon('phone', 34).replace('class="i"', 'class="i ico"')}
     <span class="txt">${esc(p.name)}<small><i class="live"></i>${p.online ? tr('phones.connected') : tr('phones.seen', { ago: ago(p.seen) })}</small></span>
-    ${seg('which', PLATES, p.plate)}${seg('mode', [['copy', tr('phones.copy')], ['move', tr('phones.move')]], p.mode, ['swipe', 'status', 'signature'].includes(p.plate))}
+    ${seg('which', PLATES, p.plate)}${seg('mode', [['copy', tr('phones.copy')], ['move', tr('phones.move')]], p.mode, !phone.canMove(p.plate))}
     <button class="forget">${tr('phones.forget')}</button></div>`).join('');
   $('ph-list').innerHTML = (v.list.length ? `<div class="here"><small>${tr('phones.here')}</small>${here.map(k => `<span class="${gone.has(k) ? 'gone' : ''}">${PLATE_NAMES[k]}</span>`).join('')}${gone.size ? `<em>${tr('phones.movedBack')}</em>` : ''}</div>` : '')
     + rows + `<p class="hint">${v.list.length ? tr('phones.hint') : tr('phones.none')}</p>`;
   $('ph-list').querySelectorAll('.opt[data-id]').forEach(row => {
     const id = row.dataset.id;
-    row.querySelectorAll('.seg.which button').forEach(b => controls.pressable(b, { up: () => { tick('toggle'); bridge.phonesSet(id, b.dataset.v, null).then(paintPhones); } }));
+    // A tap on a plate adds it to the phone's group or takes it out (see phone.pickPlate).
+    const now = v.list.find(p => p.id === id)?.plate;
+    row.querySelectorAll('.seg.which button').forEach(b => controls.pressable(b, { up: () => { tick('toggle'); bridge.phonesSet(id, phone.pickPlate(now, b.dataset.v), null).then(paintPhones); } }));
     row.querySelectorAll('.seg.mode button').forEach(b => controls.pressable(b, { up: () => { tick('toggle'); bridge.phonesSet(id, null, b.dataset.v).then(paintPhones); } }));
     controls.pressable(row.querySelector('.forget'), { up: () => { tick('tap'); bridge.phonesForget(id).then(paintPhones); } });
   });
@@ -2804,7 +2806,7 @@ world.init({ showOnChart: name => { chart.show(name); show('chart'); }, fire, sh
 perf.init({ hold: document.querySelector('#mfd .brand'), parent: $('mfd'), perf: bridge.perf, tick });
 bridge.onKeySent(perf.keySent);
 const prefs = await bridge.getPrefs().catch(() => ({ autostart: false, screen_off: false, backlight: null, version: '' }));
-opts.autostart = prefs.autostart; opts.screen_off = prefs.screen_off;
+opts.autostart = prefs.autostart; opts.screen_off = prefs.screen_off; opts.phones_only = !!prefs.phones_only;
 $('version').textContent = prefs.version;
 if (prefs.backlight === false) $('screen-note').textContent = tr('settings.screen.noBacklight');
 const fresh = store.get('whats-new', null);
