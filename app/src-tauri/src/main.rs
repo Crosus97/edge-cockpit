@@ -824,7 +824,7 @@ fn tray_open(handle: &AppHandle, what: &str) {
 /// minutes if the game still isn't running.
 #[tauri::command]
 fn wake_screen(handle: AppHandle) {
-    wake(&handle);
+    asked_wake(&handle);
 }
 
 /// "Screen off now" in settings: dark until a touch, the tray or the game wakes it.
@@ -833,6 +833,15 @@ fn sleep_screen(handle: AppHandle) {
     handle.state::<App>().wake_gen.fetch_add(1, Ordering::SeqCst);
     show_panel(&handle, true);
     set_dark(&handle, true);
+}
+
+/// A wake the console asks for itself: a touch on the dark screen, a phone, or Settings > Devices
+/// keeping the pairing code up. With phones only the window stays hidden: only the tray (or
+/// starting the app again) brings it up.
+fn asked_wake(handle: &AppHandle) {
+    if !phones_only(handle) {
+        wake(handle);
+    }
 }
 
 fn wake(handle: &AppHandle) {
@@ -1511,7 +1520,7 @@ impl phone::Host for PhoneHost {
                 "world_chart" => to_value(world_chart(h.clone(), app).await?).map_err(|e| e.to_string()),
                 "wake_screen" => {
                     let h2 = h.clone();
-                    let _ = h.run_on_main_thread(move || wake(&h2));
+                    let _ = h.run_on_main_thread(move || asked_wake(&h2));
                     Ok(Value::Null)
                 }
                 // This PC's console hears what a phone changed.
